@@ -43,3 +43,13 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local Flutter/IDE metadata
+.metadata
+
+# Generated Flutter/Dart files
+.flutter-plugins
+.packages
+
+# Android generated reports
+android/build/
