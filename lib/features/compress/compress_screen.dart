@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../models/image_item.dart';
@@ -10,25 +11,37 @@ import 'compress_result_screen.dart';
 
 enum CompressMode { single, batch }
 
+// ✅ MethodChannel for native Android file picker
+const _filePickerChannel = MethodChannel('com.imagecompressor/file_picker');
+
 class CompressScreen extends ConsumerStatefulWidget {
   final CompressMode mode;
+  final int initialTab;
 
   const CompressScreen({
     super.key,
     required this.mode,
+    this.initialTab = 0,
   });
 
   @override
   ConsumerState<CompressScreen> createState() => _CompressScreenState();
 }
 
-class _CompressScreenState extends ConsumerState<CompressScreen> {
+class _CompressScreenState extends ConsumerState<CompressScreen>
+    with SingleTickerProviderStateMixin {
   final ImagePicker _picker = ImagePicker();
+  late TabController _tabController;
 
   // Image selection
   ImageItem? _selectedImage;
   List<ImageItem> _selectedImages = [];
   bool _isImageSelected = false;
+
+  // File selection
+  String? _selectedFilePath;
+  String? _selectedFileName;
+  int _selectedFileSize = 0;
 
   // Compression settings
   int _quality = 85;
@@ -53,7 +66,11 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
   @override
   void initState() {
     super.initState();
-    // ✅ Load default settings saved by user in Settings screen
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialTab,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final defaults = ref.read(defaultSettingsProvider);
       setState(() {
@@ -67,32 +84,29 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
 
   @override
   void dispose() {
+    _tabController.dispose();
     _widthController.dispose();
     _heightController.dispose();
     super.dispose();
   }
 
+  // ─── Image picking ───────────────────────────────────────────────
+
   Future<void> _pickImage() async {
     try {
       setState(() => _isLoading = true);
-
       final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
-
       if (image != null) {
-        final file = File(image.path);
-        final size = await file.length();
-        final imageItem = ImageItem(
-          id: DateTime.now().toString(),
-          path: image.path,
-          name: image.name,
-          size: size,
-        );
-
+        final size = await File(image.path).length();
         setState(() {
-          _selectedImage = imageItem;
+          _selectedImage = ImageItem(
+            id: DateTime.now().toString(),
+            path: image.path,
+            name: image.name,
+            size: size,
+          );
           _isImageSelected = true;
         });
-
         _updateEstimatedSize();
       }
     } catch (e) {
@@ -105,14 +119,11 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
   Future<void> _pickMultipleImages() async {
     try {
       setState(() => _isLoading = true);
-
       final List<XFile> images = await _picker.pickMultiImage();
-
       if (images.isNotEmpty) {
         final List<ImageItem> items = [];
         for (final image in images) {
-          final file = File(image.path);
-          final size = await file.length();
+          final size = await File(image.path).length();
           items.add(ImageItem(
             id: DateTime.now().toString() + image.path,
             path: image.path,
@@ -120,12 +131,10 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
             size: size,
           ));
         }
-
         setState(() {
           _selectedImages = items;
           _isImageSelected = true;
         });
-
         _updateEstimatedSize();
       }
     } catch (e) {
@@ -135,25 +144,54 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
     }
   }
 
+  // ─── File picking via MethodChannel ─────────────────────────────
+
+  Future<void> _pickFile() async {
+    try {
+      setState(() => _isLoading = true);
+
+      // ✅ Call native Android file picker via MethodChannel
+      final result = await _filePickerChannel.invokeMethod<Map>('pickFile');
+
+      if (result != null) {
+        final filePath = result['path'] as String;
+        final fileName = result['name'] as String;
+        final fileSize = result['size'] as int;
+
+        setState(() {
+          _selectedFilePath = filePath;
+          _selectedFileName = fileName;
+          _selectedFileSize = fileSize;
+        });
+      }
+    } on PlatformException catch (e) {
+      if (e.code != 'CANCELLED') {
+        _showError('Failed to pick file: ${e.message}');
+      }
+    } catch (e) {
+      _showError('Failed to pick file: $e');
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  // ─── Compression ─────────────────────────────────────────────────
+
   void _updateEstimatedSize() {
     if (!_isImageSelected) return;
-
     final originalSize = widget.mode == CompressMode.single
         ? _selectedImage!.size
         : _selectedImages.fold<int>(0, (sum, img) => sum + img.size);
-
     double reductionFactor = _quality / 100.0;
     if (_format == OutputFormat.webp) reductionFactor *= 0.7;
     if (_resizeEnabled) reductionFactor *= 0.5;
-
-    final estimatedBytes = originalSize * reductionFactor;
-
     setState(() {
-      _estimatedSize = CompressionService.formatFileSize(estimatedBytes.toInt());
+      _estimatedSize = CompressionService.formatFileSize(
+          (originalSize * reductionFactor).toInt());
     });
   }
 
-  Future<void> _compress() async {
+  Future<void> _compressImage() async {
     if (!_isImageSelected) {
       _showError('Please select an image first');
       return;
@@ -174,22 +212,21 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
       preserveText: _preserveText,
     );
 
-    final compressionService = CompressionService();
-
     setState(() => _isLoading = true);
 
     try {
+      final compressionService = CompressionService();
+
       if (widget.mode == CompressMode.single && _selectedImage != null) {
         final result = await compressionService.compressImage(
           image: _selectedImage!,
           settings: settings,
         );
-
         if (mounted) {
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
-              builder: (context) => CompressionResultScreen(
+              builder: (_) => CompressionResultScreen(
                 results: [result],
                 settings: settings,
               ),
@@ -202,12 +239,11 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
           images: _selectedImages,
           settings: settings,
         );
-
         if (mounted) {
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
-              builder: (context) => CompressionResultScreen(
+              builder: (_) => CompressionResultScreen(
                 results: results,
                 settings: settings,
               ),
@@ -222,6 +258,38 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
     }
   }
 
+  Future<void> _compressFile() async {
+    if (_selectedFilePath == null) {
+      _showError('Please select a file first');
+      return;
+    }
+    setState(() => _isLoading = true);
+    try {
+      final result = await CompressionService().compressFile(
+        filePath: _selectedFilePath!,
+        onProgress: (_) {},
+      );
+      if (mounted) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => CompressionResultScreen(
+              results: const [],
+              settings: CompressSettings(),
+              fileResult: result,
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      _showError('File compression failed: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  // ─── Build ───────────────────────────────────────────────────────
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -230,34 +298,315 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
             ? 'Compress Image'
             : 'Batch Compress'),
         backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+        bottom: TabBar(
+          controller: _tabController,
+          tabs: const [
+            Tab(icon: Icon(Icons.image), text: 'Image'),
+            Tab(icon: Icon(Icons.insert_drive_file), text: 'File'),
+          ],
+        ),
       ),
       body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
+          ? const Center(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _buildImageSelectionSection(),
-                  const SizedBox(height: 24),
-                  if (_isImageSelected) ...[
-                    _buildCompressionModeSelector(),
-                    const SizedBox(height: 16),
-                    _buildQualitySection(),
-                    const SizedBox(height: 16),
-                    _buildFormatSelector(),
-                    const SizedBox(height: 16),
-                    _buildResizeSection(),
-                    const SizedBox(height: 16),
-                    _buildEstimatedOutputSection(),
-                    const SizedBox(height: 24),
-                    _buildCompressButton(),
-                  ],
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('Compressing...'),
                 ],
               ),
+            )
+          : TabBarView(
+              controller: _tabController,
+              children: [
+                _buildImageTab(),
+                _buildFileTab(),
+              ],
             ),
     );
   }
+
+  // ─── Image Tab ───────────────────────────────────────────────────
+
+  Widget _buildImageTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildImageSelectionSection(),
+          const SizedBox(height: 24),
+          if (_isImageSelected) ...[
+            _buildCompressionModeSelector(),
+            const SizedBox(height: 16),
+            _buildQualitySection(),
+            const SizedBox(height: 16),
+            _buildFormatSelector(),
+            const SizedBox(height: 16),
+            _buildResizeSection(),
+            const SizedBox(height: 16),
+            _buildEstimatedOutputSection(),
+            const SizedBox(height: 24),
+            _buildCompressImageButton(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ─── File Tab ────────────────────────────────────────────────────
+
+  Widget _buildFileTab() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Compress Any File',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Text(
+            'Supports PDF, DOCX, TXT, CSV, JSON and more. '
+            'Uses GZip compression to reduce file size.',
+            style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+          ),
+          const SizedBox(height: 16),
+          _buildSupportedFormatsCard(),
+          const SizedBox(height: 20),
+
+          // File picker area
+          if (_selectedFilePath == null)
+            GestureDetector(
+              onTap: _pickFile,
+              child: Container(
+                height: 180,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: Colors.purple.withOpacity(0.05),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                      color: Colors.purple.withOpacity(0.3), width: 2),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.upload_file,
+                        size: 56, color: Colors.purple[300]),
+                    const SizedBox(height: 12),
+                    const Text('Tap to pick a file',
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text('Any file type supported',
+                        style:
+                            TextStyle(fontSize: 12, color: Colors.grey[500])),
+                  ],
+                ),
+              ),
+            ),
+
+          // Selected file card
+          if (_selectedFilePath != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.purple.withOpacity(0.05),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.purple.withOpacity(0.3)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.purple.withOpacity(0.1),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      _getFileIcon(_selectedFileName ?? ''),
+                      size: 36,
+                      color: Colors.purple,
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _selectedFileName ?? '',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 14),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          CompressionService.formatFileSize(_selectedFileSize),
+                          style:
+                              TextStyle(color: Colors.grey[600], fontSize: 13),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          CompressionService.getFileTypeLabel(
+                              _selectedFilePath!),
+                          style: TextStyle(
+                              color: Colors.purple[400], fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.red),
+                    onPressed: () => setState(() {
+                      _selectedFilePath = null;
+                      _selectedFileName = null;
+                      _selectedFileSize = 0;
+                    }),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Already compressed warning
+            if (_isAlreadyCompressedFormat(_selectedFileName ?? ''))
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.orange.shade50,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.orange.shade200),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.warning_amber_rounded,
+                        color: Colors.orange, size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'This file type is already compressed. '
+                        'GZip may not reduce its size further.',
+                        style: TextStyle(
+                            fontSize: 12, color: Colors.orange.shade800),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 12),
+
+            OutlinedButton.icon(
+              onPressed: _pickFile,
+              icon: const Icon(Icons.swap_horiz),
+              label: const Text('Change File'),
+            ),
+            const SizedBox(height: 20),
+
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: _compressFile,
+                icon: const Icon(Icons.compress),
+                label: const Text('Compress File',
+                    style: TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold)),
+                style: ElevatedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  backgroundColor: Colors.purple,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSupportedFormatsCard() {
+    final formats = [
+      {'icon': Icons.picture_as_pdf, 'label': 'PDF', 'color': Colors.red},
+      {'icon': Icons.description, 'label': 'DOCX', 'color': Colors.blue},
+      {'icon': Icons.text_snippet, 'label': 'TXT', 'color': Colors.grey},
+      {'icon': Icons.table_chart, 'label': 'CSV', 'color': Colors.green},
+      {'icon': Icons.archive, 'label': 'ZIP*', 'color': Colors.orange},
+      {'icon': Icons.code, 'label': 'JSON', 'color': Colors.teal},
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.blue.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.blue.shade100),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Best results with:',
+              style:
+                  TextStyle(fontWeight: FontWeight.bold, color: Colors.blue)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: formats.map((f) {
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: Colors.blue.shade100),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(f['icon'] as IconData,
+                        size: 16, color: f['color'] as Color),
+                    const SizedBox(width: 4),
+                    Text(f['label'] as String,
+                        style: const TextStyle(fontSize: 12)),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '* ZIP, MP4, MP3 are already compressed — minimal gains expected.',
+            style: TextStyle(fontSize: 11, color: Colors.blue.shade400),
+          ),
+        ],
+      ),
+    );
+  }
+
+  IconData _getFileIcon(String fileName) {
+    final ext = fileName.split('.').last.toLowerCase();
+    switch (ext) {
+      case 'pdf': return Icons.picture_as_pdf;
+      case 'doc': case 'docx': return Icons.description;
+      case 'xls': case 'xlsx': return Icons.table_chart;
+      case 'zip': case 'rar': case 'tar': case 'gz': return Icons.archive;
+      case 'mp4': case 'mov': case 'avi': return Icons.videocam;
+      case 'mp3': case 'aac': case 'wav': return Icons.music_note;
+      case 'jpg': case 'jpeg': case 'png': case 'webp': return Icons.image;
+      case 'txt': case 'csv': case 'json': return Icons.text_snippet;
+      default: return Icons.insert_drive_file;
+    }
+  }
+
+  bool _isAlreadyCompressedFormat(String fileName) {
+    final ext = fileName.split('.').last.toLowerCase();
+    return ['zip', 'rar', 'gz', 'mp4', 'mp3', 'aac', 'mov', 'avi', 'jpg', 'jpeg']
+        .contains(ext);
+  }
+
+  // ─── Image section widgets ───────────────────────────────────────
 
   Widget _buildImageSelectionSection() {
     if (widget.mode == CompressMode.single) {
@@ -288,15 +637,17 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(_selectedImage!.name,
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w500)),
+                        Expanded(
+                          child: Text(_selectedImage!.name,
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w500),
+                              overflow: TextOverflow.ellipsis),
+                        ),
                         Text(_selectedImage!.formattedSize,
                             style: TextStyle(color: Colors.grey[600])),
                       ],
                     ),
                   ),
-                  // ✅ Allow re-picking image
                   TextButton.icon(
                     onPressed: _pickImage,
                     icon: const Icon(Icons.swap_horiz),
@@ -406,16 +757,13 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                   Row(
                     children: [
                       TextButton(
-                        onPressed: _pickMultipleImages,
-                        child: const Text('Add More'),
-                      ),
+                          onPressed: _pickMultipleImages,
+                          child: const Text('Add More')),
                       TextButton(
-                        onPressed: () {
-                          setState(() {
-                            _selectedImages.clear();
-                            _isImageSelected = false;
-                          });
-                        },
+                        onPressed: () => setState(() {
+                          _selectedImages.clear();
+                          _isImageSelected = false;
+                        }),
                         child: const Text('Clear All',
                             style: TextStyle(color: Colors.red)),
                       ),
@@ -448,11 +796,8 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                 icon: Icon(Icons.straighten)),
           ],
           selected: {_compressionMode},
-          onSelectionChanged: (Set<CompressionMode> selection) {
-            setState(() {
-              _compressionMode = selection.first;
-            });
-          },
+          onSelectionChanged: (s) =>
+              setState(() => _compressionMode = s.first),
         ),
         if (_compressionMode == CompressionMode.targetSize)
           Padding(
@@ -464,14 +809,11 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                 border: OutlineInputBorder(),
                 suffixText: 'KB',
                 helperText: 'App will auto-find best quality',
-                prefixIcon: Icon(Icons.tab_rounded),
+                prefixIcon: Icon(Icons.straighten),
               ),
-              onChanged: (value) {
-                if (value.isNotEmpty) {
-                  setState(() {
-                    _targetSizeKB = int.tryParse(value) ?? 500;
-                  });
-                }
+              onChanged: (v) {
+                if (v.isNotEmpty)
+                  setState(() => _targetSizeKB = int.tryParse(v) ?? 500);
               },
             ),
           ),
@@ -496,12 +838,10 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                 max: 100,
                 divisions: 99,
                 label: '$_quality%',
-                onChanged: (value) {
-                  setState(() {
-                    _quality = value.toInt();
-                    _updateEstimatedSize();
-                  });
-                },
+                onChanged: (v) => setState(() {
+                  _quality = v.toInt();
+                  _updateEstimatedSize();
+                }),
               ),
             ),
             const Icon(Icons.photo_size_select_large, size: 20),
@@ -545,12 +885,10 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                 icon: Icon(Icons.web)),
           ],
           selected: {_format},
-          onSelectionChanged: (Set<OutputFormat> selection) {
-            setState(() {
-              _format = selection.first;
-              _updateEstimatedSize();
-            });
-          },
+          onSelectionChanged: (s) => setState(() {
+            _format = s.first;
+            _updateEstimatedSize();
+          }),
         ),
       ],
     );
@@ -567,12 +905,10 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                 style: TextStyle(fontWeight: FontWeight.bold)),
             Switch(
               value: _resizeEnabled,
-              onChanged: (value) {
-                setState(() {
-                  _resizeEnabled = value;
-                  _updateEstimatedSize();
-                });
-              },
+              onChanged: (v) => setState(() {
+                _resizeEnabled = v;
+                _updateEstimatedSize();
+              }),
             ),
           ],
         ),
@@ -585,10 +921,9 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                   controller: _widthController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
-                    labelText: 'Width',
-                    border: OutlineInputBorder(),
-                    suffixText: 'px',
-                  ),
+                      labelText: 'Width',
+                      border: OutlineInputBorder(),
+                      suffixText: 'px'),
                   onChanged: (_) => _updateEstimatedSize(),
                 ),
               ),
@@ -598,10 +933,9 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
                   controller: _heightController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
-                    labelText: 'Height',
-                    border: OutlineInputBorder(),
-                    suffixText: 'px',
-                  ),
+                      labelText: 'Height',
+                      border: OutlineInputBorder(),
+                      suffixText: 'px'),
                   onChanged: (_) => _updateEstimatedSize(),
                 ),
               ),
@@ -612,11 +946,8 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
             children: [
               Checkbox(
                 value: _lockAspectRatio,
-                onChanged: (value) {
-                  setState(() {
-                    _lockAspectRatio = value ?? true;
-                  });
-                },
+                onChanged: (v) =>
+                    setState(() => _lockAspectRatio = v ?? true),
               ),
               const Text('Lock aspect ratio'),
             ],
@@ -652,19 +983,20 @@ class _CompressScreenState extends ConsumerState<CompressScreen> {
     );
   }
 
-  Widget _buildCompressButton() {
+  Widget _buildCompressImageButton() {
     return SizedBox(
       width: double.infinity,
-      child: ElevatedButton(
-        onPressed: _compress,
+      child: ElevatedButton.icon(
+        onPressed: _compressImage,
+        icon: const Icon(Icons.compress),
+        label: Text(
+          'Compress ${widget.mode == CompressMode.batch ? 'All Images' : 'Image'}',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
         style: ElevatedButton.styleFrom(
           padding: const EdgeInsets.symmetric(vertical: 16),
           backgroundColor: Colors.blue,
           foregroundColor: Colors.white,
-        ),
-        child: Text(
-          'Compress ${widget.mode == CompressMode.batch ? 'All' : 'Image'}',
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
       ),
     );

@@ -14,6 +14,7 @@ class CompressResult {
   final bool isFailed;
   final String? errorMessage;
   final bool compressionHelped;
+  final bool isFileCompression;
 
   CompressResult({
     required this.id,
@@ -28,6 +29,7 @@ class CompressResult {
     this.isFailed = false,
     this.errorMessage,
     this.compressionHelped = true,
+    this.isFileCompression = false,
   }) : createdAt = createdAt ?? DateTime.now();
 
   CompressResult.failed({
@@ -43,7 +45,8 @@ class CompressResult {
         settings = CompressSettings(),
         createdAt = DateTime.now(),
         isFailed = true,           // ✅ comma, not semicolon
-        compressionHelped = false; // ✅ semicolon only on the last one
+        compressionHelped = false,
+        isFileCompression = false;
 
   String get savedSpace {
     final saved = originalSize - compressedSize;

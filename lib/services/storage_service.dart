@@ -6,27 +6,20 @@ import '../models/compress_settings.dart';
 
 class StorageService {
   static const String _historyKey = 'compression_history';
-  
+
   Future<void> saveCompressionResult(CompressResult result) async {
     final prefs = await SharedPreferences.getInstance();
     final history = await getCompressionHistory();
     history.insert(0, result);
-    
-    // Keep only last 100 items
-    if (history.length > 100) {
-      history.removeLast();
-    }
-    
+    if (history.length > 100) history.removeLast();
     final jsonList = history.map((r) => _compressResultToJson(r)).toList();
     await prefs.setString(_historyKey, jsonEncode(jsonList));
   }
-  
+
   Future<List<CompressResult>> getCompressionHistory() async {
     final prefs = await SharedPreferences.getInstance();
     final jsonString = prefs.getString(_historyKey);
-    
     if (jsonString == null) return [];
-    
     try {
       final List<dynamic> jsonList = jsonDecode(jsonString);
       return jsonList.map((json) => _compressResultFromJson(json)).toList();
@@ -34,7 +27,7 @@ class StorageService {
       return [];
     }
   }
-  
+
   Future<void> deleteResult(int index) async {
     final history = await getCompressionHistory();
     if (index < history.length) {
@@ -44,12 +37,12 @@ class StorageService {
       await prefs.setString(_historyKey, jsonEncode(jsonList));
     }
   }
-  
+
   Future<void> clearAllHistory() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_historyKey);
   }
-  
+
   Future<int> getTotalSavings() async {
     final history = await getCompressionHistory();
     int total = 0;
@@ -60,11 +53,12 @@ class StorageService {
     }
     return total;
   }
-  
+
   Map<String, dynamic> _compressResultToJson(CompressResult result) {
     return {
       'id': result.id,
-      'originalImage': {
+      'isFileCompression': result.isFileCompression, // ✅
+      'originalImage': result.originalImage == null ? null : {
         'id': result.originalImage?.id,
         'path': result.originalImage?.path,
         'name': result.originalImage?.name,
@@ -88,19 +82,28 @@ class StorageService {
       'createdAt': result.createdAt.toIso8601String(),
       'isFailed': result.isFailed,
       'errorMessage': result.errorMessage,
+      'compressionHelped': result.compressionHelped,
     };
   }
-  
+
   CompressResult _compressResultFromJson(Map<String, dynamic> json) {
-    final originalImageJson = json['originalImage'] as Map<String, dynamic>;
-    final originalImage = ImageItem(
-      id: originalImageJson['id'],
-      path: originalImageJson['path'],
-      name: originalImageJson['name'],
-      size: originalImageJson['size'],
-      createdAt: DateTime.parse(originalImageJson['createdAt']),
-    );
-    
+    final isFileCompression = json['isFileCompression'] ?? false;
+
+    // ✅ Handle nullable originalImage safely
+    ImageItem? originalImage;
+    final originalImageJson = json['originalImage'];
+    if (originalImageJson != null) {
+      originalImage = ImageItem(
+        id: originalImageJson['id'] ?? '',
+        path: originalImageJson['path'] ?? '',
+        name: originalImageJson['name'] ?? 'Unknown',
+        size: originalImageJson['size'] ?? 0,
+        createdAt: originalImageJson['createdAt'] != null
+            ? DateTime.parse(originalImageJson['createdAt'])
+            : DateTime.now(),
+      );
+    }
+
     final settingsJson = json['settings'] as Map<String, dynamic>;
     final settings = CompressSettings(
       quality: settingsJson['quality'],
@@ -111,7 +114,7 @@ class StorageService {
       resizePercentage: settingsJson['resizePercentage'],
       lockAspectRatio: settingsJson['lockAspectRatio'],
     );
-    
+
     return CompressResult(
       id: json['id'],
       originalImage: originalImage,
@@ -124,6 +127,8 @@ class StorageService {
       createdAt: DateTime.parse(json['createdAt']),
       isFailed: json['isFailed'] ?? false,
       errorMessage: json['errorMessage'],
+      compressionHelped: json['compressionHelped'] ?? true,
+      isFileCompression: isFileCompression,
     );
   }
 }

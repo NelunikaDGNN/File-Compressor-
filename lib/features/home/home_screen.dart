@@ -38,7 +38,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-     
       body: [
         const HomeContent(),
         const HistoryScreen(),
@@ -47,7 +46,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _currentIndex,
         onDestinationSelected: (index) {
-       
           if (index == 0) {
             ref.invalidate(totalSavingsProvider);
             ref.invalidate(recentCompressionsProvider);
@@ -77,11 +75,19 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
   @override
   void initState() {
     super.initState();
-    // ✅ Refresh on first load too
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.invalidate(totalSavingsProvider);
       ref.invalidate(recentCompressionsProvider);
     });
+  }
+
+  Future<void> _navigateAndRefresh(Widget screen) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => screen),
+    );
+    ref.invalidate(totalSavingsProvider);
+    ref.invalidate(recentCompressionsProvider);
   }
 
   @override
@@ -91,7 +97,7 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Image Compressor'),
+        title: const Text('File Compressor'),
         backgroundColor: Theme.of(context).colorScheme.primaryContainer,
         centerTitle: true,
       ),
@@ -101,88 +107,96 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Total Savings Card
-            Card(
-              elevation: 4,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    const Text(
-                      'Total Space Saved',
-                      style: TextStyle(fontSize: 14, color: Colors.grey),
-                    ),
-                    const SizedBox(height: 8),
-                    totalSavingsAsync.when(
-                      data: (savings) => Text(
-                        CompressionService.formatFileSize(savings),
-                        style: const TextStyle(
-                          fontSize: 32,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.green,
-                        ),
-                      ),
-                      loading: () => const CircularProgressIndicator(),
-                      error: (_, __) => const Text('0 B'),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Lifetime savings from all compressions',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
-                    ),
-                  ],
-                ),
-              ),
+            // Card(
+            //   elevation: 4,
+            //   shape: RoundedRectangleBorder(
+            //     borderRadius: BorderRadius.circular(16),
+            //   ),
+            //   child: Padding(
+            //     padding: const EdgeInsets.all(20),
+                // child: Column(
+                //   children: [
+                //     const Text(
+                //       'Total Space Saved',
+                //       style: TextStyle(fontSize: 14, color: Colors.grey),
+                //     ),
+                //     const SizedBox(height: 8),
+                //     totalSavingsAsync.when(
+                //       data: (savings) => Text(
+            //             CompressionService.formatFileSize(savings),
+            //             style: const TextStyle(
+            //               fontSize: 32,
+            //               fontWeight: FontWeight.bold,
+            //               color: Colors.green,
+            //             ),
+            //           ),
+            //           loading: () => const CircularProgressIndicator(),
+            //           error: (_, __) => const Text('0 B'),
+            //         ),
+            //         const SizedBox(height: 8),
+            //         const Text(
+            //           'Lifetime savings from all compressions',
+            //           style: TextStyle(fontSize: 12, color: Colors.grey),
+            //         ),
+            //       ],
+            //     ),
+            //   ),
+            // ),
+
+            // const SizedBox(height: 24),
+
+            // ✅ Three action cards
+            const Text(
+              'What would you like to compress?',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
+            const SizedBox(height: 12),
 
-            const SizedBox(height: 24),
-
-            // Two Big Action Buttons
+            // Row 1: Single + Batch
             Row(
               children: [
                 Expanded(
                   child: _buildActionCard(
                     context,
-                    title: 'Compress Single',
+                    title: 'Single Image',
+                    subtitle: 'JPEG · PNG · WebP',
                     icon: Icons.image,
                     color: Colors.blue,
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) =>
-                              const CompressScreen(mode: CompressMode.single),
-                        ),
-                      );
-                      // ✅ Refresh after returning from compress screen
-                      ref.invalidate(totalSavingsProvider);
-                      ref.invalidate(recentCompressionsProvider);
-                    },
+                    onTap: () => _navigateAndRefresh(
+                      const CompressScreen(mode: CompressMode.single),
+                    ),
                   ),
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 12),
                 Expanded(
                   child: _buildActionCard(
                     context,
-                    title: 'Batch Compress',
+                    title: 'Batch Images',
+                    subtitle: 'Multiple at once',
                     icon: Icons.grid_view,
                     color: Colors.green,
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const BatchScreen(),
-                        ),
-                      );
-                      // ✅ Refresh after returning from batch screen
-                      ref.invalidate(totalSavingsProvider);
-                      ref.invalidate(recentCompressionsProvider);
-                    },
+                    onTap: () => _navigateAndRefresh(const BatchScreen()),
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 12),
+
+            // Row 2: File compress (full width)
+            _buildActionCard(
+              context,
+              title: 'Compress File',
+              subtitle: 'PDF · DOCX · TXT · ZIP · Any file',
+              icon: Icons.insert_drive_file,
+              color: Colors.purple,
+              fullWidth: true,
+              onTap: () => _navigateAndRefresh(
+                // Opens compress screen with File tab active
+                const CompressScreen(
+                  mode: CompressMode.single,
+                  initialTab: 1, // ✅ opens File tab directly
+                ),
+              ),
             ),
 
             const SizedBox(height: 32),
@@ -202,11 +216,7 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
                       padding: const EdgeInsets.all(32),
                       child: Column(
                         children: [
-                          Icon(
-                            Icons.history,
-                            size: 64,
-                            color: Colors.grey[400],
-                          ),
+                          Icon(Icons.history, size: 64, color: Colors.grey[400]),
                           const SizedBox(height: 16),
                           Text(
                             'No compressions yet',
@@ -214,18 +224,9 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
                           ),
                           const SizedBox(height: 8),
                           ElevatedButton(
-                            onPressed: () async {
-                              await Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => const CompressScreen(
-                                    mode: CompressMode.single,
-                                  ),
-                                ),
-                              );
-                              ref.invalidate(totalSavingsProvider);
-                              ref.invalidate(recentCompressionsProvider);
-                            },
+                            onPressed: () => _navigateAndRefresh(
+                              const CompressScreen(mode: CompressMode.single),
+                            ),
                             child: const Text('Compress your first image'),
                           ),
                         ],
@@ -294,9 +295,11 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
   Widget _buildActionCard(
     BuildContext context, {
     required String title,
+    required String subtitle,
     required IconData icon,
     required Color color,
     required VoidCallback onTap,
+    bool fullWidth = false,
   }) {
     return Card(
       elevation: 2,
@@ -304,28 +307,61 @@ class _HomeContentState extends ConsumerState<HomeContent> with RouteAware {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 24),
-          child: Column(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, size: 48, color: color),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            vertical: fullWidth ? 20 : 24,
+            horizontal: fullWidth ? 20 : 8,
           ),
+          child: fullWidth
+              ? Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(icon, size: 36, color: color),
+                    ),
+                    const SizedBox(width: 16),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(title,
+                            style: const TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 4),
+                        Text(subtitle,
+                            style: TextStyle(
+                                fontSize: 12, color: Colors.grey[500])),
+                      ],
+                    ),
+                    const Spacer(),
+                    Icon(Icons.arrow_forward_ios,
+                        size: 16, color: Colors.grey[400]),
+                  ],
+                )
+              : Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: color.withOpacity(0.1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(icon, size: 40, color: color),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(title,
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 4),
+                    Text(subtitle,
+                        style:
+                            TextStyle(fontSize: 11, color: Colors.grey[500]),
+                        textAlign: TextAlign.center),
+                  ],
+                ),
         ),
       ),
     );

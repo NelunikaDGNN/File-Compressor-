@@ -24,13 +24,8 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   }
 
   Future<void> _loadHistory() async {
-    setState(() {
-      _isLoading = true;
-    });
-    
-    final storage = StorageService();
-    final history = await storage.getCompressionHistory();
-    
+    setState(() => _isLoading = true);
+    final history = await StorageService().getCompressionHistory();
     setState(() {
       _history = history;
       _isLoading = false;
@@ -62,7 +57,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                       SizedBox(height: 16),
                       Text('No compression history yet'),
                       SizedBox(height: 8),
-                      Text('Compress an image to see it here'),
+                      Text('Compress an image or file to see it here'),
                     ],
                   ),
                 )
@@ -81,32 +76,43 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
                       direction: DismissDirection.endToStart,
                       onDismissed: (_) => _deleteItem(index),
                       child: Card(
-                        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        margin: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
                         child: ListTile(
-                          leading: ClipRRect(
-                            borderRadius: BorderRadius.circular(8),
-                            child: Image.file(
-                              File(item.originalImage!.path),
-                              width: 50,
-                              height: 50,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) {
-                                return Container(
-                                  width: 50,
-                                  height: 50,
-                                  color: Colors.grey[300],
-                                  child: const Icon(Icons.broken_image, size: 30),
-                                );
-                              },
-                            ),
-                          ),
+                          // ✅ File icon OR image thumbnail
+                          leading: item.isFileCompression
+                              ? _buildFileIcon(item)
+                              : _buildImageThumbnail(item),
                           title: Text(
-                            item.originalImage!.name,
+                            item.originalImage?.name ?? 'Unknown',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          subtitle: Text(
-                            '${item.savedSpace} saved • ${_formatDate(item.createdAt)}',
+                          subtitle: Row(
+                            children: [
+                              // ✅ File badge for file compressions
+                              if (item.isFileCompression)
+                                Container(
+                                  margin: const EdgeInsets.only(right: 6),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.purple.withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: const Text('FILE',
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          color: Colors.purple,
+                                          fontWeight: FontWeight.bold)),
+                                ),
+                              Expanded(
+                                child: Text(
+                                  '${item.savedSpace} saved • ${_formatDate(item.createdAt)}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
                           ),
                           trailing: SavingsBadge(
                             savingsPercent: item.savingsPercent,
@@ -122,9 +128,82 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     );
   }
 
+  // ✅ File icon widget
+  Widget _buildFileIcon(CompressResult item) {
+    final ext = (item.originalImage?.name ?? '').split('.').last.toLowerCase();
+    IconData icon;
+    Color color;
+
+    switch (ext) {
+      case 'pdf':
+        icon = Icons.picture_as_pdf;
+        color = Colors.red;
+        break;
+      case 'doc':
+      case 'docx':
+        icon = Icons.description;
+        color = Colors.blue;
+        break;
+      case 'xls':
+      case 'xlsx':
+        icon = Icons.table_chart;
+        color = Colors.green;
+        break;
+      case 'zip':
+      case 'rar':
+      case 'gz':
+        icon = Icons.archive;
+        color = Colors.orange;
+        break;
+      case 'mp4':
+      case 'mov':
+        icon = Icons.videocam;
+        color = Colors.purple;
+        break;
+      case 'mp3':
+      case 'aac':
+        icon = Icons.music_note;
+        color = Colors.pink;
+        break;
+      default:
+        icon = Icons.insert_drive_file;
+        color = Colors.grey;
+    }
+
+    return Container(
+      width: 50,
+      height: 50,
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.1),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(icon, color: color, size: 28),
+    );
+  }
+
+  // ✅ Image thumbnail widget
+  Widget _buildImageThumbnail(CompressResult item) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.file(
+        File(item.originalImage?.path ?? ''),
+        width: 50,
+        height: 50,
+        fit: BoxFit.cover,
+        errorBuilder: (context, error, stackTrace) {
+          return Container(
+            width: 50,
+            height: 50,
+            color: Colors.grey[300],
+            child: const Icon(Icons.broken_image, size: 30),
+          );
+        },
+      ),
+    );
+  }
+
   Future<void> _deleteItem(int index) async {
-    final storage = StorageService();
-    await storage.deleteResult(index);
+    await StorageService().deleteResult(index);
     await _loadHistory();
     _showSnackBar('Deleted from history');
   }
@@ -134,7 +213,8 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Clear History'),
-        content: const Text('Are you sure you want to delete all compression history?'),
+        content: const Text(
+            'Are you sure you want to delete all compression history?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -149,8 +229,7 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     );
 
     if (confirm == true) {
-      final storage = StorageService();
-      await storage.clearAllHistory();
+      await StorageService().clearAllHistory();
       await _loadHistory();
       _showSnackBar('History cleared');
     }
@@ -160,11 +239,27 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(result.originalImage!.name),
+        title: Row(
+          children: [
+            if (result.isFileCompression)
+              const Padding(
+                padding: EdgeInsets.only(right: 8),
+                child: Icon(Icons.insert_drive_file, color: Colors.purple),
+              ),
+            Expanded(
+              child: Text(
+                result.originalImage?.name ?? 'Unknown',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('Type: ${result.isFileCompression ? 'File (GZip)' : 'Image'}'),
+            const SizedBox(height: 8),
             Text('Original: ${CompressionService.formatFileSize(result.originalSize)}'),
             const SizedBox(height: 8),
             Text('Compressed: ${CompressionService.formatFileSize(result.compressedSize)}'),
@@ -172,9 +267,11 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
             Text('Saved: ${result.savedSpace} (${result.savingsPercent.toStringAsFixed(1)}%)'),
             const SizedBox(height: 8),
             Text('Date: ${_formatDateFull(result.createdAt)}'),
-            const SizedBox(height: 8),
-            Text('Quality: ${result.settings.quality}%'),
-            Text('Format: ${result.settings.outputFormat.toString().split('.').last.toUpperCase()}'),
+            if (!result.isFileCompression) ...[
+              const SizedBox(height: 8),
+              Text('Quality: ${result.settings.quality}%'),
+              Text('Format: ${result.settings.outputFormat.toString().split('.').last.toUpperCase()}'),
+            ],
           ],
         ),
         actions: [
@@ -197,7 +294,9 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   }
 
   String _formatDateFull(DateTime date) {
-    return '${date.day}/${date.month}/${date.year} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    return '${date.day}/${date.month}/${date.year} '
+        '${date.hour.toString().padLeft(2, '0')}:'
+        '${date.minute.toString().padLeft(2, '0')}';
   }
 
   void _showSnackBar(String message) {

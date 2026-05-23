@@ -24,7 +24,6 @@ class CompressionService {
       Uint8List? compressedBytes;
 
       if (settings.compressionMode == CompressionMode.targetSize) {
-        // 🎯 Target size mode — binary search for best quality
         compressedBytes = await _compressToTargetSize(
           originalBytes,
           settings,
@@ -36,21 +35,16 @@ class CompressionService {
         compressedBytes = await _compressDirect(originalBytes, settings);
       }
 
-      if (compressedBytes == null) {
-        throw Exception('Compression failed');
-      }
+      if (compressedBytes == null) throw Exception('Compression failed');
 
       onProgress?.call(0.8);
 
-      // ✅ If compressed is bigger than original, use original bytes
       final bool compressionHelped = compressedBytes.length < originalSize;
-      final Uint8List finalBytes =
-          compressionHelped ? compressedBytes : originalBytes;
+      final Uint8List finalBytes = compressionHelped ? compressedBytes : originalBytes;
 
       final outputPath = await _saveCompressedFile(
         finalBytes,
         image.path,
-        // If compression didn't help and format is PNG (lossless), keep original format
         compressionHelped ? settings.outputFormat : _detectOriginalFormat(image.path),
       );
 
@@ -59,8 +53,6 @@ class CompressionService {
           ? ((originalSize - compressedSize) / originalSize * 100).clamp(0.0, 100.0)
           : 0.0;
 
-      final duration = DateTime.now().difference(startTime);
-
       final result = CompressResult(
         id: DateTime.now().millisecondsSinceEpoch.toString(),
         originalImage: image,
@@ -68,13 +60,13 @@ class CompressionService {
         originalSize: originalSize,
         compressedSize: compressedSize,
         savingsPercent: savingsPercent,
-        compressionDuration: duration,
+        compressionDuration: DateTime.now().difference(startTime),
         settings: settings,
         compressionHelped: compressionHelped,
+        isFileCompression: false, // ✅
       );
 
       await StorageService().saveCompressionResult(result);
-
       onProgress?.call(1.0);
       return result;
     } catch (e) {
@@ -82,7 +74,6 @@ class CompressionService {
     }
   }
 
-  /// 🎯 Binary search to hit target file size
   Future<Uint8List?> _compressToTargetSize(
     Uint8List originalBytes,
     CompressSettings settings, {
@@ -94,7 +85,6 @@ class CompressionService {
     Uint8List? bestResult;
 
     for (int i = 0; i < 8; i++) {
-      // max 8 iterations
       final mid = (low + high) ~/ 2;
       onProgress?.call(0.1 + (i / 8) * 0.6);
 
@@ -110,15 +100,14 @@ class CompressionService {
 
       if (result.length <= targetBytes) {
         bestResult = result;
-        low = mid + 1; // try higher quality
+        low = mid + 1;
       } else {
-        high = mid - 1; // too big, reduce quality
+        high = mid - 1;
       }
 
       if (low > high) break;
     }
 
-    // If we couldn't hit target, use lowest quality result
     if (bestResult == null) {
       bestResult = await FlutterImageCompress.compressWithList(
         originalBytes,
@@ -140,7 +129,6 @@ class CompressionService {
 
     for (var i = 0; i < images.length; i++) {
       final image = images[i];
-
       try {
         final result = await compressImage(
           image: image,
@@ -165,10 +153,7 @@ class CompressionService {
     return results;
   }
 
-  Future<Uint8List?> _compressWithResize(
-    Uint8List originalBytes,
-    CompressSettings settings,
-  ) async {
+  Future<Uint8List?> _compressWithResize(Uint8List originalBytes, CompressSettings settings) async {
     try {
       if (settings.maxWidth > 0 && settings.maxHeight > 0) {
         return await FlutterImageCompress.compressWithList(
@@ -186,10 +171,7 @@ class CompressionService {
     }
   }
 
-  Future<Uint8List?> _compressDirect(
-    Uint8List originalBytes,
-    CompressSettings settings,
-  ) async {
+  Future<Uint8List?> _compressDirect(Uint8List originalBytes, CompressSettings settings) async {
     try {
       return await FlutterImageCompress.compressWithList(
         originalBytes,
@@ -203,10 +185,9 @@ class CompressionService {
   }
 
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  // FILE COMPRESSION (zip-based for non-image files)
+  // FILE COMPRESSION
   // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  /// Compress any file using dart:io GZip compression
   Future<FileCompressResult> compressFile({
     required String filePath,
     Function(double progress)? onProgress,
@@ -218,41 +199,56 @@ class CompressionService {
       final fileName = path.basename(filePath);
 
       onProgress?.call(0.1);
-
       final inputBytes = await inputFile.readAsBytes();
-
       onProgress?.call(0.4);
 
-      // GZip compress
       final compressedBytes = GZipCodec().encode(inputBytes);
-
       onProgress?.call(0.8);
 
-      // Save as .gz file
       final directory = await getApplicationDocumentsDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-      final outputPath =
-          path.join(directory.path, '${fileName}_$timestamp.gz');
-
+      final outputPath = path.join(directory.path, '${fileName}_$timestamp.gz');
       await File(outputPath).writeAsBytes(compressedBytes);
 
       final compressedSize = await File(outputPath).length();
-      final savingsPercent = compressedSize < originalSize
-          ? ((originalSize - compressedSize) / originalSize * 100)
-              .clamp(0.0, 100.0)
+      final compressionHelped = compressedSize < originalSize;
+      final savingsPercent = compressionHelped
+          ? ((originalSize - compressedSize) / originalSize * 100).clamp(0.0, 100.0)
           : 0.0;
 
-      onProgress?.call(1.0);
-
-      return FileCompressResult(
+      final fileResult = FileCompressResult(
         originalPath: filePath,
         compressedPath: outputPath,
         originalSize: originalSize,
         compressedSize: compressedSize,
         savingsPercent: savingsPercent,
         duration: DateTime.now().difference(startTime),
-        compressionHelped: compressedSize < originalSize,
+        compressionHelped: compressionHelped,
       );
+
+      // ✅ Save file compression to history as a CompressResult
+      final historyResult = CompressResult(
+        id: timestamp.toString(),
+        originalImage: ImageItem(
+          id: timestamp.toString(),
+          path: filePath,
+          name: fileName,
+          size: originalSize,
+        ),
+        compressedPath: outputPath,
+        originalSize: originalSize,
+        compressedSize: compressedSize,
+        savingsPercent: savingsPercent,
+        compressionDuration: DateTime.now().difference(startTime),
+        settings: CompressSettings(),
+        compressionHelped: compressionHelped,
+        isFileCompression: true, // ✅ marks this as a file entry
+      );
+
+      await StorageService().saveCompressionResult(historyResult);
+      onProgress?.call(1.0);
+
+      return fileResult;
     } catch (e) {
       throw Exception('File compression error: $e');
     }
@@ -271,20 +267,13 @@ class CompressionService {
 
   CompressFormat _getCompressFormat(OutputFormat format) {
     switch (format) {
-      case OutputFormat.jpeg:
-        return CompressFormat.jpeg;
-      case OutputFormat.png:
-        return CompressFormat.png;
-      case OutputFormat.webp:
-        return CompressFormat.webp;
+      case OutputFormat.jpeg: return CompressFormat.jpeg;
+      case OutputFormat.png: return CompressFormat.png;
+      case OutputFormat.webp: return CompressFormat.webp;
     }
   }
 
-  Future<String> _saveCompressedFile(
-    Uint8List bytes,
-    String originalPath,
-    OutputFormat format,
-  ) async {
+  Future<String> _saveCompressedFile(Uint8List bytes, String originalPath, OutputFormat format) async {
     final directory = await getApplicationDocumentsDirectory();
     final originalName = path.basenameWithoutExtension(originalPath);
     final extension = _getFileExtension(format);
@@ -297,12 +286,9 @@ class CompressionService {
 
   String _getFileExtension(OutputFormat format) {
     switch (format) {
-      case OutputFormat.jpeg:
-        return '.jpg';
-      case OutputFormat.png:
-        return '.png';
-      case OutputFormat.webp:
-        return '.webp';
+      case OutputFormat.jpeg: return '.jpg';
+      case OutputFormat.png: return '.png';
+      case OutputFormat.webp: return '.webp';
     }
   }
 
@@ -312,42 +298,24 @@ class CompressionService {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
-  /// Returns true if file is a supported image type
   static bool isImageFile(String filePath) {
     final ext = path.extension(filePath).toLowerCase();
-    return ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.bmp']
-        .contains(ext);
+    return ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif', '.bmp'].contains(ext);
   }
 
-  /// Returns file type label for display
   static String getFileTypeLabel(String filePath) {
     final ext = path.extension(filePath).toLowerCase();
     switch (ext) {
-      case '.pdf':
-        return 'PDF';
-      case '.mp4':
-      case '.mov':
-      case '.avi':
-        return 'Video';
-      case '.mp3':
-      case '.aac':
-      case '.wav':
-        return 'Audio';
-      case '.doc':
-      case '.docx':
-        return 'Word';
-      case '.zip':
-      case '.gz':
-        return 'Archive';
-      default:
-        return ext.replaceFirst('.', '').toUpperCase();
+      case '.pdf': return 'PDF';
+      case '.mp4': case '.mov': case '.avi': return 'Video';
+      case '.mp3': case '.aac': case '.wav': return 'Audio';
+      case '.doc': case '.docx': return 'Word';
+      case '.zip': case '.gz': return 'Archive';
+      default: return ext.replaceFirst('.', '').toUpperCase();
     }
   }
 }
 
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// File compression result model
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 class FileCompressResult {
   final String originalPath;
   final String compressedPath;
